@@ -1393,6 +1393,8 @@ function load(){
   /* v.91 阅读栏：独立于作业清单（不计入完成 / 未完成结算），单独统计阅读天数与时长 */
   if(!Array.isArray(state.reads)) state.reads = [];       // 阅读记录：{id,date,minutes,lang,fic,book}
   if(!state._delRd) state._delRd = {};        // 阅读记录删除墓碑：跨端同步删除
+  if(!state._delSubj) state._delSubj = {};    // 科目删除墓碑（同步指纹已纳入）
+  if(!state._delNight) state._delNight = {};  // 晚睡取消标记墓碑：否则两端「并集」会让取消失效
   if(!Array.isArray(state.suppRec)) state.suppRec = [];   // v.126：教辅学习记录（可管理：状态 + 分段 segs）
   migrateSuppLog();                              // v.126：旧 suppLog 迁移到 suppRec
   if(!state._delSupp) state._delSupp = {};       // v.128：教辅记录删除墓碑
@@ -1761,6 +1763,7 @@ function ensureBailan(){
   if(!state.bailan) state.bailan = { cards:[], usedDays:{}, issuedMonth:null };
   if(!Array.isArray(state.bailan.cards)) state.bailan.cards = [];
   if(!state.bailan.usedDays) state.bailan.usedDays = {};
+  if(!state.bailan.usedDaysDel) state.bailan.usedDaysDel = {};   // v.163：取消摆烂的墓碑，防止另一端的并集合并把它加回来
   if(typeof state.bailan.issuedMonth==="undefined") state.bailan.issuedMonth = null;
   issueBailanIfNeeded();
 }
@@ -1797,7 +1800,7 @@ function issueBailanIfNeeded(){
     state.bailan.cards = state.bailan.cards.filter(c => !(c.issue===cm && !c.spent) || keep.has(c.id));
   }
   if(state.bailan.issuedMonth !== cm){
-    for(let i=0;i<n;i++) state.bailan.cards.push({ id:uid(), issue:cm, expire:addMonthsStr(cm,1), spent:false });
+    for(let i=0;i<n;i++) state.bailan.cards.push({ id:uid(), issue:cm, expire:addMonthsStr(cm,1), spent:false, _u:Date.now() });
     state.bailan.issuedMonth = cm;
   }
 }
@@ -1814,15 +1817,22 @@ function mergeBailan(cloudB, localB){
   if(!cloudB) return localB || null;
   if(!localB) return cloudB || null;
   const cards = []; const byId = {};
-  (localB.cards||[]).forEach(c=>{ if(c&&c.id){ byId[c.id]=c; cards.push(c); } });
+  (localB.cards||[]).forEach(c=>{ if(c&&c.id){ byId[c.id]=Object.assign({},c); cards.push(byId[c.id]); } });
   (cloudB.cards||[]).forEach(c=>{
-    if(c&&c.id){ if(byId[c.id]) byId[c.id].spent = !!(byId[c.id].spent||c.spent); else cards.push(c); }
+    if(!c||!c.id) return;
+    const l=byId[c.id];
+    if(!l){ cards.push(Object.assign({},c)); return; }
+    // v.163：有 _u 时按时间取新（取消摆烂能同步）；旧数据无 _u 时沿用「消耗优先」
+    if((c._u||0) > (l._u||0)){ Object.keys(c).forEach(k=>l[k]=c[k]); }
+    else if(!(c._u||0) && !(l._u||0)) l.spent = !!(l.spent||c.spent);
   });
-  return {
-    cards,
-    usedDays: Object.assign({}, cloudB.usedDays||{}, localB.usedDays||{}),
+  const del=Object.assign({}, cloudB.usedDaysDel||{}, localB.usedDaysDel||{});
+  const usedDays=Object.assign({}, cloudB.usedDays||{}, localB.usedDays||{});
+  Object.keys(del).forEach(ds=>{ if(del[ds]) delete usedDays[ds]; });
+  return Object.assign({}, cloudB, localB, {
+    cards, usedDays, usedDaysDel:del,
     issuedMonth: (String(cloudB.issuedMonth||"") > String(localB.issuedMonth||"")) ? cloudB.issuedMonth : localB.issuedMonth
-  };
+  });
 }
 function isBailanDay(ds){ return !!(state.bailan && state.bailan.usedDays && state.bailan.usedDays[ds]); }
 function todayStr(){ const d=new Date(); d.setHours(0,0,0,0); return ymd(d); }
@@ -1835,15 +1845,17 @@ function latestExpireMonth(){
 function toggleBailanDay(ds){
   if(isBailanDay(ds)){
     const cid = state.bailan.usedDays[ds];
-    const c = state.bailan.cards.find(x=>x.id===cid); if(c) c.spent=false;
+    const c = state.bailan.cards.find(x=>x.id===cid); if(c){ c.spent=false; c._u=Date.now(); }
     delete state.bailan.usedDays[ds];
+    state.bailan.usedDaysDel[ds]=Date.now();   // v.163：取消也要跨端生效
     renderList(); toast("已取消 "+ds+" 摆烂，归还 1 张摆烂卡");     // 先刷新界面，确保点击必有可见反馈
     try{ save(); }catch(e){}                                       // 保存失败（如隐私模式存储受限）也不影响界面
   } else {
     const card = availBailanCards()[0];
     if(!card){ toast("无可用摆烂卡"); return; }
-    card.spent = true;
+    card.spent = true; card._u=Date.now();
     state.bailan.usedDays[ds] = card.id;
+    delete state.bailan.usedDaysDel[ds];
     renderList(); toast("已摆烂 "+ds+"！已消耗 1 张摆烂卡");       // 先刷新界面，确保点击必有可见反馈
     try{ save(); }catch(e){}                                       // 保存失败也不影响界面
   }
@@ -1880,9 +1892,11 @@ function nightDaysInRange(days){ return days.filter(ds=>isNightDay(ds)).length; 
 function toggleNightDay(ds){
   if(isNightDay(ds)){
     delete state.nights[ds];
+    state._delNight[ds]=Date.now();   // v.163：取消晚睡也要同步到其它端
     renderList(); toast("已取消 "+ds+" 晚睡标记");
     try{ save(); }catch(e){}
   } else {
+    delete state._delNight[ds];
     state.nights[ds] = true;
     renderList(); toast("已标记 "+ds+" 为晚睡（月度日历显示 🌙）");
     try{ save(); }catch(e){}
@@ -5401,9 +5415,10 @@ function mergeDel(cloudD, localD){
   return out;
 }
 function pruneTombstones(){
-  if(!state._del) return;
   const cut=Date.now()-60*24*3600*1000;
-  Object.keys(state._del).forEach(k=>{ if(!state._del[k] || state._del[k]<cut) delete state._del[k]; });
+  const prune=m=>{ if(!m||typeof m!=="object") return; Object.keys(m).forEach(k=>{ if(!m[k] || m[k]<cut) delete m[k]; }); };
+  prune(state._del); prune(state._delNight);
+  if(state.bailan && state.bailan.usedDaysDel) prune(state.bailan.usedDaysDel);
 }
 /* v.128：教辅记录合并——身份 key 取 hwId（同一本教辅跨端同源）否则 id；按 _u 最后写入者胜。
    修复：此前 mergeState 未纳入 suppRec，任何一次云同步都会把「中止学习」状态整块丢掉，
@@ -5467,12 +5482,16 @@ function mergeState(cloud, local){
   const cwk=cloud.weekPlanWeeks||{}, lwk=local.weekPlanWeeks||{};
   const wk=Object.assign({}, cwk, lwk);
   Object.keys(wk).forEach(k=>{
+    if(k < WP_PLAN_START){ delete wk[k]; return; }    // v.163：清掉迁移前的周，避免云端把它带回（反复复活）
     const c=cwk[k], l=lwk[k];
     if(c && l) wk[k]=((l._u||0)>=(c._u||0))?l:c;
   });
   merged.weekPlanWeeks = wk;
   const nights = Object.assign({}, cloud.nights||{}, local.nights||{});   // v.110：晚睡按日期并集
+  const delNight = Object.assign({}, cloud._delNight||{}, local._delNight||{});
+  Object.keys(delNight).forEach(ds=>{ if(delNight[ds]) delete nights[ds]; });   // v.163：取消标记不被另一端复活
   if(nights) merged.nights = nights;
+  merged._delNight = delNight;
   /* v.99：合并后按「最新常用词定义」把历史作业的统计口径写回（标记本地修改 → 随本轮同步上传云端） */
   try{ applyStatsFromHW(merged); }catch(e){}
   return merged;
@@ -5513,10 +5532,10 @@ function dataSig(s){
     .sort((a,b)=>String(a.k).localeCompare(String(b.k)));
   // v.139：周计划模板 + 每周状态纳入指纹
   const tpl = (s&&s.weekPlan)||{};
-  const tplSig = { items:((tpl.items)||[]).map(i=>[i.id,i.title,i.subject,i.estMin,i.times]), base:(tpl.baseTimes)||{} };
+  const tplSig = { on:!!tpl.on, items:((tpl.items)||[]).map(i=>[i.id,i.title,i.subject,i.estMin,i.times]), base:(tpl.baseTimes)||{} };
   const wk = (s&&s.weekPlanWeeks)||{};
   const wpSig = { tpl:tplSig, weeks:Object.keys(wk).sort().map(k=>[k,!!(wk[k]&&wk[k].settled),JSON.stringify(wk[k]&&wk[k].done||{}),JSON.stringify(wk[k]&&wk[k].skipped||{}),JSON.stringify(wk[k]&&wk[k].days||{}),JSON.stringify(wk[k]&&wk[k].adj||{}),JSON.stringify(wk[k]&&wk[k].result||{}),((wk[k]&&wk[k].items)||[]).map(i=>[i.id,i.title,i.subject,i.estMin,i.times])]) };
-  return JSON.stringify([ (s&&s.todos)||[], (s&&s.tasks)||[], (s&&s.masters)||[], (s&&s.rewards)||[], (s&&s._del)||{}, (s&&s._delM)||{}, (s&&s._delR)||{}, (s&&s.hw)||{}, (s&&s._delHW)||{}, (s&&s.reads)||[], (s&&s._delRd)||{}, subs, (s&&s.bailan)||null, (s&&s.nights)||{}, supp, (s&&s._delSupp)||{}, wpSig ]);
+  return JSON.stringify([ (s&&s.todos)||[], (s&&s.tasks)||[], (s&&s.masters)||[], (s&&s.rewards)||[], (s&&s._del)||{}, (s&&s._delM)||{}, (s&&s._delR)||{}, (s&&s.hw)||{}, (s&&s._delHW)||{}, (s&&s.reads)||[], (s&&s._delRd)||{}, subs, (s&&s.bailan)||null, (s&&s.nights)||{}, (s&&s._delNight)||{}, supp, (s&&s._delSupp)||{}, (s&&s._delSubj)||{}, wpSig ]);
 }
 /* 同步时保留本机正在编辑 / 刚修改（未过期）的条目，不被云端旧值覆盖 */
 function protectMerged(merged){
@@ -5872,7 +5891,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.01.162";
+const APP_VERSION = "2026.12.01.163";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
