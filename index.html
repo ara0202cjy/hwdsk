@@ -2724,7 +2724,7 @@ function wpSettle(key){
     state.todos=(state.todos||[]).filter(t=>!(t.wpId===id && weekKeyOf(t.date||key)===key));
     cleared += before-(state.todos||[]).length;
   });
-  if(state.weekPlanWeeks) state.weekPlanWeeks[key]=Object.assign({}, ws, { done:doneSnap, settled:true, result:{ complete, total:stat.total, done:stat.doneN, all:stat.allN } });
+  if(state.weekPlanWeeks) state.weekPlanWeeks[key]=Object.assign({}, ws, { done:doneSnap, settled:true, result:{ complete, total:stat.total, done:stat.doneN, all:stat.allN }, _u:Date.now() });
   bumpWP(); save();
   return cleared;
 }
@@ -2739,6 +2739,9 @@ function wpAutoSettle(){
   return n;
 }
 function bumpWP(){ if(state.weekPlan) state.weekPlan._u=Date.now(); }
+/* v.162：周状态（派发记录 days / 完成快照 done / 临时增减 adj / 清算 result）每次改动都要打时间戳，
+   否则多端合并时会被另一台机器的旧周状态按「_u 相同或更新」覆盖，表现为派发/消除不同步。 */
+function bumpWPWeek(key){ const ws=wpWeekState(key,true); ws._u=Date.now(); }
 /* v.150：某月内「已结束的周」的周计划缺口 —— 没派发 / 派发了没做完，都算未完成。
    归属：按该周的周日（周计划截止日）所在月；本周及未来周未结束，暂不计。
    返回 [{d, t:{subject,title,estMin}, left, short, min, wp:true}] */
@@ -2777,7 +2780,7 @@ function wpOnTodoDone(t){
   const key=t.wpKey || weekKeyOf(t.date||ymd(new Date()));
   const ws=wpWeekState(key, true);
   ws.done[t.wpId]=wpDoneCount(key,t.wpId);   // 同步快照（实时值以每日清单为准）
-  bumpWP();
+  bumpWPWeek(key); bumpWP();
 }
 
 /* UI状态：v.157 周计划跟随清单翻到的日期 —— 翻到哪一天，就显示那一周的计划 */
@@ -3728,7 +3731,7 @@ async function delTodo(id){
     if(!ws.settled){
       const arr=ws.days[t.wpId]||[]; const i=arr.lastIndexOf(t.date); if(i>=0) arr.splice(i,1);
       ws.done[t.wpId]=wpDoneCount(wk, t.wpId);   // 完成度也随清单同步（删除后可能降为 0/0.5）
-      bumpWP();
+      bumpWPWeek(wk); bumpWP();
     }
   }
   if(openExpo===id) openExpo=null;
@@ -5512,7 +5515,7 @@ function dataSig(s){
   const tpl = (s&&s.weekPlan)||{};
   const tplSig = { items:((tpl.items)||[]).map(i=>[i.id,i.title,i.subject,i.estMin,i.times]), base:(tpl.baseTimes)||{} };
   const wk = (s&&s.weekPlanWeeks)||{};
-  const wpSig = { tpl:tplSig, weeks:Object.keys(wk).sort().map(k=>[k,!!(wk[k]&&wk[k].settled),JSON.stringify(wk[k]&&wk[k].done||{}),JSON.stringify(wk[k]&&wk[k].skipped||{}),((wk[k]&&wk[k].items)||[]).map(i=>[i.id,i.title,i.subject,i.estMin,i.times])]) };
+  const wpSig = { tpl:tplSig, weeks:Object.keys(wk).sort().map(k=>[k,!!(wk[k]&&wk[k].settled),JSON.stringify(wk[k]&&wk[k].done||{}),JSON.stringify(wk[k]&&wk[k].skipped||{}),JSON.stringify(wk[k]&&wk[k].days||{}),JSON.stringify(wk[k]&&wk[k].adj||{}),JSON.stringify(wk[k]&&wk[k].result||{}),((wk[k]&&wk[k].items)||[]).map(i=>[i.id,i.title,i.subject,i.estMin,i.times])]) };
   return JSON.stringify([ (s&&s.todos)||[], (s&&s.tasks)||[], (s&&s.masters)||[], (s&&s.rewards)||[], (s&&s._del)||{}, (s&&s._delM)||{}, (s&&s._delR)||{}, (s&&s.hw)||{}, (s&&s._delHW)||{}, (s&&s.reads)||[], (s&&s._delRd)||{}, subs, (s&&s.bailan)||null, (s&&s.nights)||{}, supp, (s&&s._delSupp)||{}, wpSig ]);
 }
 /* 同步时保留本机正在编辑 / 刚修改（未过期）的条目，不被云端旧值覆盖 */
@@ -5869,7 +5872,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.11.30.161";
+const APP_VERSION = "2026.12.01.162";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
