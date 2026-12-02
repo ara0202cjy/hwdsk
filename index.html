@@ -2861,7 +2861,7 @@ function weekPlanCardHtml(ds){
     const c=subjColor(it.subject);
     const dayTxt = times<=0 ? "本周全跳过" : (skipped ? "本周跳过" : (full ? "✓ 已完成" : (dispN?("已派发 "+dispN+"/"+times):"未派发")));
     const long=((it.estMin||0)>=20) && !full && !read;   // 朗读类统一黄底，不再叠长任务蓝底
-    const xlong=((it.estMin||0)>=60) && !full && !read;
+    const xlong=((it.estMin||0)>=30) && !full && !read;   // v.164：≥30 分钟即强化高亮（原 ≥60）
     const nmColor = full ? 'var(--muted)' : (read ? '#8A6D1F' : (xlong ? '#1F4B73' : c));
     const edge = full ? '#C9C3B6' : (read ? '#E0C060' : (xlong ? '#3E6F9E' : c));
     rows+=`<div class="wp-item${full?' done':''}${skipped?' waived':''}${read?' wp-read':''}${long?' wp-long':''}${xlong?' wp-xlong':''}" style="border-left:${xlong?4:3}px solid ${edge}">
@@ -5891,7 +5891,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.01.163";
+const APP_VERSION = "2026.12.02.164";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
