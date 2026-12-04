@@ -1429,7 +1429,7 @@ function load(){
 /* 仅写本机，不触发云同步（供同步流程内部使用，避免递归） */
 function saveLocal(){ try{ localStorage.setItem(STORE_KEY, JSON.stringify(state)); }catch(e){} }
 /* 正常保存：写本机 + 若已配置云同步则延迟自动上传 */
-function save(){ saveLocal(); syncSchedule(); }
+function save(){ markPending(); saveLocal(); syncSchedule(); }
 
 function seed(){
   // 全新安装从空开始（不再生成示例数据，避免混入统计与云端）
@@ -5153,8 +5153,20 @@ const SYNC_DEBOUNCE_MS = 15000;   // 本地改动后静默 15 秒再上传（合
 const SYNC_INTERVAL_MS = 300000;  // 后台自动拉取周期 5 分钟（只拉取合并，不写云端，降低多端写竞争）
 let editingId    = null;          // 正在编辑的条目：同步时不被远端覆盖，避免打字被打断
 let localDirty   = {};                   // 本机刚修改过的条目 id → 时间戳；同步合并时优先保留本机值
-const LOCAL_DIRTY_TTL = 10*60*1000;      // 脏标记保鲜 10 分钟（覆盖同步周期 + 余量）
-function markLocal(id){ if(id) localDirty[id] = Date.now(); }   // 记录本机修改，供合并保护
+const LOCAL_DIRTY_TTL = 30*60*1000;      // v.166：脏标记保鲜 30 分钟（覆盖手机后台/锁屏场景）
+const DIRTY_KEY = "wb_hwdsk_dirty_v1";
+const PENDING_KEY = "wb_hwdsk_pending_v1";
+let pendingLocalAt = 0;                  // 本机有尚未确认上传的改动（全局，覆盖所有字段）
+try{ localDirty=JSON.parse(localStorage.getItem(DIRTY_KEY)||"{}")||{}; }catch(e){}
+try{ pendingLocalAt=Number(localStorage.getItem(PENDING_KEY)||0)||0; }catch(e){}
+function saveDirty(){ try{ localStorage.setItem(DIRTY_KEY, JSON.stringify(localDirty)); }catch(e){} }
+function markLocal(id){ if(id){ localDirty[id]=Date.now(); saveDirty(); } }   // 记录本机修改，供合并保护
+function markPending(){ pendingLocalAt=Date.now(); try{ localStorage.setItem(PENDING_KEY,String(pendingLocalAt)); }catch(e){} }
+function clearSynced(){
+  pendingLocalAt=0; try{ localStorage.removeItem(PENDING_KEY); }catch(e){}
+  localDirty={}; saveDirty();
+}
+function hasPending(){ return !!(pendingLocalAt && Date.now()-pendingLocalAt < LOCAL_DIRTY_TTL); }
 let lastCloudSig = "";            // 上次云端数据指纹，无变化则跳过渲染/写入
 
 /* ============ 账号系统（本地登录 + 自动云端同步）============
@@ -5572,6 +5584,7 @@ function protectMerged(merged){
     if(now - localDirty[id] < LOCAL_DIRTY_TTL) keep.add(id);
     else delete localDirty[id];                              // 过期清理，避免无限增长
   }
+  saveDirty();
   if(keep.size===0) return merged;
   const localById = {};
   ['todos','tasks','masters','rewards','reads'].forEach(k=>{ (state[k]||[]).forEach(x=>{ if(x&&x.id) localById[x.id]=x; }); });
@@ -5603,11 +5616,11 @@ async function syncCycle(silent){
     while(attempt < 3){
       const sig = dataSig(merged);
       const cloudSig = cloudOk ? dataSig(cloud) : "";
-      if(sig === cloudSig){ lastCloudSig = sig; applyMerged(merged); setSyncUI("ok"); return true; }
+      if(sig === cloudSig){ lastCloudSig = sig; clearSynced(); applyMerged(merged); setSyncUI("ok"); return true; }
       try{
         await writeCloud(merged, cloudRev);                  // 写前校验云端 rev，变了则抛冲突重合并
         const cloud2 = await readCloud();
-        if(dataSig(cloud2) === sig){ lastCloudSig = sig; applyMerged(merged); setSyncUI("ok"); return true; }
+        if(dataSig(cloud2) === sig){ lastCloudSig = sig; clearSynced(); applyMerged(merged); setSyncUI("ok"); return true; }
         cloud = cloud2; cloudOk = true; cloudRev = cloud._rev||0; merged = mergeState(cloud, state); protectMerged(merged); attempt++;
       }catch(e){
         if(e && e.status==='REV_CONFLICT'){ cloud = e.cloud; cloudOk = true; cloudRev = cloud._rev||0; merged = mergeState(cloud, state); protectMerged(merged); attempt++; }
@@ -5622,6 +5635,9 @@ async function syncCycle(silent){
 
 /* 仅拉取云端并合并到本机，绝不写云端 —— 用于后台定时与回前台，避免多端在定时器上互相写覆盖 */
 async function syncPullOnly(silent){
+  /* v.166：本机有未确认上传的改动时绝不拉取覆盖 —— 手机端改完还没上传就被云端旧值打回的根因。
+     改为直接走完整同步（先合并保护本机改动、再上传）。 */
+  if(hasPending()) return await syncCycle(silent);
   if(syncBusy || !syncEnabled() || document.hidden) return false;
   syncBusy = true; setSyncUI("syncing");
   try{
@@ -5650,6 +5666,7 @@ function syncSchedule(){
 /* 离开页面前把待发的同步立刻发出，避免关掉 App 丢改动 */
 function syncFlush(){
   if(syncPushT){ clearTimeout(syncPushT); syncPushT=null; syncCycle(true); }
+  else if(hasPending() && !syncBusy) syncCycle(true);   // v.166：改动已过静默期但还没上传，关页前补推
 }
 function syncInit(){
   if(!syncEnabled()){ syncReady=true; return; }
@@ -5916,7 +5933,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.04.165";
+const APP_VERSION = "2026.12.04.166";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
