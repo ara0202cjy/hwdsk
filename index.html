@@ -1765,6 +1765,7 @@ function ensureBailan(){
   if(!state.bailan.usedDays) state.bailan.usedDays = {};
   if(!state.bailan.usedDaysDel) state.bailan.usedDaysDel = {};   // v.163：取消摆烂的墓碑，防止另一端的并集合并把它加回来
   if(typeof state.bailan.issuedMonth==="undefined") state.bailan.issuedMonth = null;
+  state.bailan.cards = dedupeBailanCards(state.bailan.cards);   // v.165：历史重复发卡在启动时收敛
   issueBailanIfNeeded();
 }
 /* v.110：晚睡（晚上设置）数据初始化 —— state.nights = {'YYYY-MM-DD': true} */
@@ -1800,9 +1801,25 @@ function issueBailanIfNeeded(){
     state.bailan.cards = state.bailan.cards.filter(c => !(c.issue===cm && !c.spent) || keep.has(c.id));
   }
   if(state.bailan.issuedMonth !== cm){
-    for(let i=0;i<n;i++) state.bailan.cards.push({ id:uid(), issue:cm, expire:addMonthsStr(cm,1), spent:false, _u:Date.now() });
+    /* v.165：发卡用「月份+序号」稳定 id —— 多端同时跨月时不会各自生成不同卡号、被并集合并成双倍发卡。
+       只补足缺少的张数（云端可能已发过）。 */
+    const have=state.bailan.cards.filter(c=>c && c.issue===cm).length;
+    for(let i=have;i<n;i++) state.bailan.cards.push({ id:"bc_"+cm+"_"+i, issue:cm, expire:addMonthsStr(cm,1), spent:false, _u:Date.now() });
     state.bailan.issuedMonth = cm;
   }
+}
+/* v.165：按发放月份去重（同一月最多 n 张）—— 兼容旧随机卡号的多端重复发卡。
+   优先保留已消耗的卡（usedDays 可能引用它），其余按 id 排序保证各端收敛到同一批。 */
+function dedupeBailanCards(cards){
+  const groups={}, out=[];
+  (cards||[]).forEach(c=>{ if(c && c.issue) (groups[c.issue]=groups[c.issue]||[]).push(c); else if(c) out.push(c); });
+  Object.keys(groups).sort().forEach(ym=>{
+    const cap=bailanIssueCount(ym);
+    const arr=groups[ym].slice().sort((a,b)=>String(a.id||"").localeCompare(String(b.id||"")));
+    const spent=arr.filter(c=>c.spent), unused=arr.filter(c=>!c.spent);
+    out.push(...spent.concat(unused).slice(0,cap));
+  });
+  return out;
 }
 function availBailanCards(){ const cm=monthStrOf(new Date()); return state.bailan.cards.filter(c=>!c.spent && c.expire>=cm); }
 function availBailanCount(){ return availBailanCards().length; }
@@ -1826,11 +1843,19 @@ function mergeBailan(cloudB, localB){
     if((c._u||0) > (l._u||0)){ Object.keys(c).forEach(k=>l[k]=c[k]); }
     else if(!(c._u||0) && !(l._u||0)) l.spent = !!(l.spent||c.spent);
   });
+  const deduped=dedupeBailanCards(cards);                 // v.165：同月多端重复发的卡合并为应发张数
+  const kept=new Set(deduped.map(c=>c.id));
   const del=Object.assign({}, cloudB.usedDaysDel||{}, localB.usedDaysDel||{});
   const usedDays=Object.assign({}, cloudB.usedDays||{}, localB.usedDays||{});
   Object.keys(del).forEach(ds=>{ if(del[ds]) delete usedDays[ds]; });
+  /* 被去重掉的卡若被某天引用，改指到同月保留下来的一张，避免"用过的日期找不到卡"。 */
+  Object.keys(usedDays).forEach(ds=>{
+    const cid=usedDays[ds]; if(kept.has(cid)) return;
+    const c=cards.find(x=>x.id===cid); const alt=deduped.find(x=>x.issue===(c&&c.issue));
+    if(alt) usedDays[ds]=alt.id; else delete usedDays[ds];
+  });
   return Object.assign({}, cloudB, localB, {
-    cards, usedDays, usedDaysDel:del,
+    cards:deduped, usedDays, usedDaysDel:del,
     issuedMonth: (String(cloudB.issuedMonth||"") > String(localB.issuedMonth||"")) ? cloudB.issuedMonth : localB.issuedMonth
   });
 }
@@ -5891,7 +5916,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.02.164";
+const APP_VERSION = "2026.12.04.165";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
