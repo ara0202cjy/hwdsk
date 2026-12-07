@@ -2685,12 +2685,13 @@ function wpAdjust(key, itemId, delta){
   const it=wpItemsFor(key).find(x=>x.id===itemId); if(!it) return;
   const ws=wpWeekState(key,true);
   ws.adj=ws.adj||{};
-  const base=it.times||1;
+  const base=wpBaseTimesOf(it);          // v.167：按「基础次数」算边界，否则改过基础次数后减不到 0
   const next=Math.max(-base, Math.min(21-base, (ws.adj[itemId]||0)+delta));
   ws.adj[itemId]=next; ws._u=Date.now();
   bumpWP(); save(); renderList(); syncDerived();
-  toast(next<0 ? "本周临时跳过 1 次（累计跳过 "+(-next)+" 次）"
-       : (next>0 ? "本周临时增加 1 次（累计增加 "+next+" 次）" : "本周临时调整已复位"));
+  toast(next<=-base ? "本周已完全跳过（有效次数 0，保留基础次数 "+base+" 次）"
+       : (next<0 ? "本周临时跳过 1 次（累计跳过 "+(-next)+" 次）"
+       : (next>0 ? "本周临时增加 1 次（累计增加 "+next+" 次）" : "本周临时调整已复位")));
 }
 /* 本周跳过（旧版布尔接口，保留兼容；UI 已改用 wpAdjust） */
 function wpToggleWaive(key, itemId){
@@ -5933,7 +5934,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.04.166";
+const APP_VERSION = "2026.12.07.167";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
