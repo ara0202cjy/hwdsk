@@ -2785,6 +2785,13 @@ function bumpWPWeek(key){ const ws=wpWeekState(key,true); ws._u=Date.now(); }
 /* v.150：某月内「已结束的周」的周计划缺口 —— 没派发 / 派发了没做完，都算未完成。
    归属：按该周的周日（周计划截止日）所在月；本周及未来周未结束，暂不计。
    返回 [{d, t:{subject,title,estMin}, left, short, min, wp:true}] */
+/* v.168：该周该项「已派发但仍未完成」的剩余时长 —— 这些量已在每日未完成里计过，
+   月度 KPI 再补周计划缺口时要扣掉，避免派发与未完成重复计算。 */
+function wpCoveredUndoneMin(key, it){
+  return (state.todos||[])
+    .filter(t=>t.wpId===it.id && weekKeyOf(t.date||key)===key && !t.done)
+    .reduce((a,t)=>a+(t.wpEst||t.estMin||0)*(1-doneFrac(t))*(t.wpCost||1),0);
+}
 function wpMissListInMonth(y, m, todayStr){
   todayStr = todayStr || ymd(new Date());
   const out=[];
@@ -2809,7 +2816,7 @@ function wpMissListInMonth(y, m, todayStr){
       out.push({ d: sd.getDate(), wp:true, short,
                  left: makeupDaysLeft({ date:sun }),
                  t:{ subject:it.subject||"其他", title:it.title||"", estMin:it.estMin||0, done:false },
-                 min: (it.estMin||0)*short });
+                 min: (it.estMin||0)*short, covered: wpCoveredUndoneMin(k,it) });
     });
   });
   return out;
@@ -4488,6 +4495,14 @@ function renderMonth(){
       if(!t.done) unfinMin += (t.estMin||0) * (1 - doneFrac(t));      // v.111：只计「未完成」；v.137：半完成只计剩余半量
     });
   }
+  /* v.168：已结束的周，周计划未完成量（无论是否派发）按分钟折算进月度 KPI；
+     已派发但仍未完成的部分已在每日未完成里计过，这里扣掉，绝不重复计算。 */
+  let wpUnfN=0, wpUnfMin=0;
+  try{ wpMissListInMonth(y, m, ymd(today)).forEach(x=>{
+    const add=Math.max(0,(x.min||0)-(x.covered||0));
+    if(add>0){ wpUnfN++; wpUnfMin+=add; }
+  }); }catch(e){}
+  unfinished += wpUnfN; unfinMin += wpUnfMin;
   /* v.96：不合格扣星 —— 每 3 次不合格扣 1 颗星（向下取整，计入本月星星总数） */
   const unqualStars = Math.floor(unqual / 3);
   /* v.110：晚睡扣星 —— 每 4 个晚睡扣 1 颗星（向下取整，计入本月星星总数） */
@@ -4644,7 +4659,7 @@ function renderMonth(){
   } else {
     mu += `<div class="mu-empty">本月暂无未完成项 🎉</div>`;
   }
-  if(wpMissN) mu += `<div class="qual-mu-note ok">「周」标记为周计划缺口（没派发 / 没做完），已计入此清单，但暂不计入「未完成时长」与月度合格标准。</div>`;
+  if(wpMissN) mu += `<div class="qual-mu-note ok">「周」标记为周计划缺口（没派发 / 没做完），已计入此清单及「当月未完成 / 未完成时长」；其中已派发但未完成的按每日清单计一次，不重复计算。</div>`;
   // —— 未订正 ——
   mu += `<div class="mu-sub">未订正 <b>${unc.length}</b> 项</div>`;
   if(unc.length){
@@ -5934,7 +5949,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.07.167";
+const APP_VERSION = "2026.12.14.168";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
