@@ -2605,7 +2605,9 @@ function wpCurrentKey(){ return weekKeyOf(ymd(viewDate)); }
    结算结果存 ws.dayDone[itemId][date]；今天及未来仍实时跟随当天完成情况。 */
 function wpSettleDays(key){
   const ws=wpWeekState(key);
-  if(!ws || ws.settled) return;
+  if(!ws) return;
+  /* v.174：已清算的历史周若没有按日数据（v.171 之前清算的），
+     用仍保留在本机/云端的派发条目重建按日快照，避免回看时误用全周最终完成量。 */
   ws.dayDone=ws.dayDone||{};
   const today=ymd(new Date()); let added=false;
   (state.todos||[]).forEach(t=>{
@@ -6030,7 +6032,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.14.173";
+const APP_VERSION = "2026.12.14.174";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
