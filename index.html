@@ -2855,6 +2855,9 @@ function wpMakeup(key, itemId){
   addTodo(it.subject, it.title, { date:ymd(new Date()), estMin:it.estMin, hwId:it.hwId||null, stats:true,
     wpId:itemId, wpKey:key, wpCost:1, wpEst:it.estMin, wpMakeup:true, wpMakeupWeek:key, wpMakeupItem:itemId });
   toast("已加入今日清单，完成后自动补上 "+key+" 那一周的缺口");
+  /* v.170：点了补做就直接跳到今日清单，省得用户不知道去哪儿找 */
+  viewDate=new Date(); viewDate.setHours(0,0,0,0);
+  try{ switchTab("list"); }catch(e){ renderList(); }
   syncDerived();
 }
 
@@ -3661,6 +3664,7 @@ function todoRow(t, subj, ds){
   if(running) meta.push(`<span class="pulse"></span><span style="color:var(--sun);font-weight:700;" data-timer="${t.id}">● 计时中 ${fmtDur(spentOf(t))}</span>`);
   if(t.done && !running) meta.push(`<span style="color:var(--green);font-weight:600;">✓ 已完成</span>`);
   if(t.wpHalfDoneOn) meta.push(`<span style="color:var(--sun);font-weight:700;">后0.5在 ${parseDS(t.wpHalfDoneOn).getMonth()+1}/${parseDS(t.wpHalfDoneOn).getDate()} 完成</span>`);   // v.161
+  if(t.wpMakeupWeek) meta.push(`<span style="color:var(--sun);font-weight:700;">补做 · 原周 ${t.wpMakeupWeek.slice(5).replace("-","/")}</span>`);   // v.170
   // v.137：预估超过 15 分钟的未完成项 → 可点半打卡；已半完成显示为可点状态
   if(!t.done && canHalf(t)) meta.push(`<span class="half-chip ${isHalf(t)?'on':''}" onclick="event.stopPropagation();toggleHalf('${t.id}')">${isHalf(t)?'◐ 半完成（另一半待完成）':'◐ 半打卡'}</span>`);
   if(t.estMin) meta.push(`预估 ${t.estMin} 分`);
@@ -5978,7 +5982,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.14.169";
+const APP_VERSION = "2026.12.14.170";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
