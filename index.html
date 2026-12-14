@@ -2754,14 +2754,21 @@ function wpStats(key){
     .reduce((a,t)=>a+(t.estMin||0),0);   // 当日做题时长 = 所看日期的派发时长（0.5 日按半量）
   /* v.159：剩余时长 = 本周总时长 − 本周内、作业日 ≤ 选择日 的已完成时长（半完成折算、0.5 次派发按半量）。
      已清算的周用固化完成快照（派发条目已从清单删除，不能直接读 todos）。 */
-  const completedToDay = ws.settled
+  /* v.172：回看已过去的某一天（如已过周的周三）时，完成量取「截至那一天」的冻结结算值，
+     之后几天再完成也不会让那天的未完成量变少。没有按日冻结数据的旧周才回退到全周快照。 */
+  const hasFrozen=active.some(it=>Object.keys(((ws.dayDone||{})[it.id])||{}).length>0);
+  const frozenTo=it=>Object.keys(((ws.dayDone||{})[it.id])||{})
+    .filter(d=>d<=refDay).reduce((a,d)=>a+(((ws.dayDone||{})[it.id]||{})[d]||0),0);
+  const completedToDay = hasFrozen && (ws.settled || refDay<today)
+    ? active.reduce((a,it)=>a+frozenTo(it)*(it.estMin||0),0)
+    : (ws.settled
     ? active.reduce((a,it)=>a+(ws.done[it.id]||0)*(it.estMin||0),0)
     : (state.todos||[]).filter(t=>t.wpId && weekKeyOf(t.date||key)===key && (t.date||"")<=refDay)
         .reduce((a,t)=>{                                   // v.171：补打卡不算当日完成，周完成时长按当日结算
           const onDay=t.done && !t.makeup && (t.completedOn||t.date)===t.date;
           const f=onDay?1:(t.halfDone&&!t.makeup?0.5:0);
           return a+(t.wpEst||t.estMin||0)*f*(t.wpCost||1);
-        },0);
+        },0));
   const remaining=Math.max(0,total-completedToDay);
   /* v.160：剩余天数（剩余平均的分母）
      - 过往日期：不含当日（从次日起到周日）
@@ -2789,6 +2796,7 @@ function wpWeekComplete(key){
 /* 周日清算：把本周未完成的派发项从每日清单删除；固化结果供星规回溯；模板保留 */
 function wpSettle(key){
   const ws=wpWeekState(key);
+  wpSettleDays(key);                 // v.172：先按日冻结，清算后仍可按任意历史日回看
   const stat=wpStats(key);              // 清算前（未 settled）动态算，含半完成 0.5
   const complete=wpWeekComplete(key);
   // 固化各 item 完成度快照（settled 后 wpDoneCount 读它）
@@ -6019,7 +6027,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.14.171";
+const APP_VERSION = "2026.12.14.172";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
