@@ -1621,7 +1621,9 @@ function toggleHalf(id){
   if(t.done){ toast("已完成的作业无需半打卡"); return; }
   if(!canHalf(t)){ toast("预估超过 "+HALF_MIN+" 分钟的作业才能半打卡"); return; }
   if(!t.halfDone && makeupLocked(t)){ toast("该作业已逾期 "+MAKEUP_LOCK_DAYS+" 天，无法打卡"); return; }
+  const before=wpMakeupFrac(t);
   t.halfDone = !t.halfDone;
+  wpMakeupDelta(t, +1, wpMakeupFrac(t)-before);
   touch(t); save(); renderList(); syncDerived();
   toast(t.halfDone ? "已记半完成，另一半待完成" : "已取消半打卡");
 }
@@ -1642,6 +1644,7 @@ function wpSyncHalfPair(t, done){
 }
 function toggleDone(id, makeupOverride){
   const t = getTodo(id); if(!t) return;
+  const wasMakeupFrac=wpMakeupFrac(t);   // v.169：取消完成时回滚原周快照
   if(!t.done && makeupLocked(t)){ toast("该作业已逾期 "+MAKEUP_LOCK_DAYS+" 天，无法补打卡，仅保留未完成"); return; }
   t.done = !t.done; touch(t);
   if(t.done){
@@ -1653,7 +1656,7 @@ function toggleDone(id, makeupOverride){
     wpSyncHalfPair(t, true);             // v.161：后 0.5 日打卡 → 原半打卡日视为完成
     try{ wpOnTodoDone(t); }catch(e){}    // v.138：周计划派发项完成 → 移出周计划
   }
-  else { wpSyncHalfPair(t, false); t.endClock=null; t.timerRunning=false; t.startedAt=null; t.segments=[]; t.makeup=false; t.halfDone=false; t.completedOn=null; }  // 取消完成 → 清空分段重新计
+  else { wpSyncHalfPair(t, false); wpMakeupDelta(t,-1,wasMakeupFrac); t.endClock=null; t.timerRunning=false; t.startedAt=null; t.segments=[]; t.makeup=false; t.halfDone=false; t.completedOn=null; }  // 取消完成 → 清空分段重新计
   save(); syncDerived();
 }
 function finalizeEnd(t, now){
@@ -2789,7 +2792,8 @@ function bumpWPWeek(key){ const ws=wpWeekState(key,true); ws._u=Date.now(); }
    月度 KPI 再补周计划缺口时要扣掉，避免派发与未完成重复计算。 */
 function wpCoveredUndoneMin(key, it){
   return (state.todos||[])
-    .filter(t=>t.wpId===it.id && weekKeyOf(t.date||key)===key && !t.done)
+    .filter(t=>t.wpId===it.id && (weekKeyOf(t.date||key)===key || t.wpMakeupWeek===key) && !t.done
+             && (t.date||"") < ymd(new Date()))   // 只扣月度已统计过的（今日及以后尚未计入）
     .reduce((a,t)=>a+(t.wpEst||t.estMin||0)*(1-doneFrac(t))*(t.wpCost||1),0);
 }
 function wpMissListInMonth(y, m, todayStr){
@@ -2813,7 +2817,7 @@ function wpMissListInMonth(y, m, todayStr){
       const done=Math.max(0, Math.min(times, (ws.done && ws.done[it.id]) || 0));
       const short=times-done;
       if(short<=0) return;                              // 该周已做够次数
-      out.push({ d: sd.getDate(), wp:true, short,
+      out.push({ d: sd.getDate(), wp:true, k, itemId:it.id, short,
                  left: makeupDaysLeft({ date:sun }),
                  t:{ subject:it.subject||"其他", title:it.title||"", estMin:it.estMin||0, done:false },
                  min: (it.estMin||0)*short, covered: wpCoveredUndoneMin(k,it) });
@@ -2822,12 +2826,36 @@ function wpMissListInMonth(y, m, todayStr){
   return out;
 }
 /* 打卡完成时：本周该模板项完成次数 +1 */
+/* v.169：补做条目（关联已清算的周）—— 完成量直接回写原周固化快照。
+   补做条目的作业日是今天（属于本周），因此不会被 wpDoneCount 按日期算进原周，必须显式回写。 */
+function wpMakeupFrac(t){ return (t&&t.done?1:(t&&t.halfDone?0.5:0))*((t&&t.wpCost)||1); }
+function wpMakeupDelta(t, sign, frac){
+  if(!t || !t.wpMakeupWeek || !t.wpId) return;
+  const ws=wpWeekState(t.wpMakeupWeek,true);
+  ws.done[t.wpId]=Math.max(0,(ws.done[t.wpId]||0)+sign*(frac==null?wpMakeupFrac(t):frac));
+  bumpWPWeek(t.wpMakeupWeek); bumpWP();
+}
 function wpOnTodoDone(t){
   if(!t || !t.wpId) return;
+  if(t.wpMakeupWeek){ wpMakeupDelta(t,+1); return; }   // v.169：补做 → 回写原周
   const key=t.wpKey || weekKeyOf(t.date||ymd(new Date()));
   const ws=wpWeekState(key, true);
   ws.done[t.wpId]=wpDoneCount(key,t.wpId);   // 同步快照（实时值以每日清单为准）
   bumpWPWeek(key); bumpWP();
+}
+/* v.169：从月度「周」缺口创建一条今日补做项，完成后自动回写原周并扣减缺口 */
+function wpMakeup(key, itemId){
+  const it=wpItemsFor(key).find(x=>x.id===itemId); if(!it) return;
+  const ws=wpWeekState(key,true);
+  const times=wpTimesOf(key,it), done=Math.max(0,Math.min(times,(ws.done&&ws.done[itemId])||0));
+  const short=times-done;
+  if(short<=0){ toast("该周这一项已经完成，无需补做"); return; }
+  const made=(state.todos||[]).filter(t=>t.wpMakeupWeek===key && t.wpMakeupItem===itemId).length;
+  if(made>=short){ toast("缺口已全部创建补做，请到今日清单完成"); return; }
+  addTodo(it.subject, it.title, { date:ymd(new Date()), estMin:it.estMin, hwId:it.hwId||null, stats:true,
+    wpId:itemId, wpKey:key, wpCost:1, wpEst:it.estMin, wpMakeup:true, wpMakeupWeek:key, wpMakeupItem:itemId });
+  toast("已加入今日清单，完成后自动补上 "+key+" 那一周的缺口");
+  syncDerived();
 }
 
 /* UI状态：v.157 周计划跟随清单翻到的日期 —— 翻到哪一天，就显示那一周的计划 */
@@ -3770,6 +3798,7 @@ async function delTodo(id){
   }
   tombstone(id);
   state.todos=state.todos.filter(x=>x.id!==id);
+  if(t.wpMakeupWeek) wpMakeupDelta(t,-1,wpMakeupFrac(t));   // v.169：删除补做项 → 原周缺口恢复
   if(t.wpHalfPair) wpSyncHalfPair(t, false);   // v.161：删掉后 0.5 日 → 原半打卡日回滚
   /* v.141：删除的是周计划派发项 → 同步撤回周计划派发（与每日清单保持一致） */
   if(t.wpId){
@@ -4647,7 +4676,7 @@ function renderMonth(){
       const right = x.wp
         ? (locked
             ? `<span class="mu-go">已逾期 · 不可补打卡</span>`
-            : `<span class="mu-left">周计划差 ${x.short} 次</span><span class="mu-go">去查看 ›</span>`)
+            : `<span class="mu-left">周计划差 ${x.short} 次</span><span class="mu-go" title="把这一次的缺口加到今日清单，完成后自动补上原周" onclick="event.stopPropagation();wpMakeup('${x.k}','${x.itemId}')">补做 ›</span>`)
         : (locked
             ? `<span class="mu-go">已逾期 · 不可补打卡</span>`
             : `<span class="mu-left">${x.left===0 ? "今天截止" : "剩 "+x.left+" 天"}</span><span class="mu-go">去完成 ›</span>`);
@@ -5949,7 +5978,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.14.168";
+const APP_VERSION = "2026.12.14.169";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
