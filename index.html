@@ -471,6 +471,9 @@
   .bailan-card.bailan-on{ border-color:#C2A9B0; background:linear-gradient(135deg,#fff,#F3E4E7); }
   .cal-cell.bailan{ background:#f1f1f1; color:#bdbdbd; }
   .cal-cell.bailan .bl-tag{ font-size:9px; color:#9a9a9a; font-weight:800; margin-top:1px; }
+  /* v.176：不合格日 —— 日历格子红底 */
+  .cal-cell.unqual{ background:#F6C9C9; color:#8E2E2E; font-weight:800; }
+  .cal-cell.unqual.bailan{ background:#F6C9C9; color:#8E2E2E; }
   /* v.110：晚上设置（晚睡）卡片 + 月历 🌙 角标 */
   .night-card{ border:1.5px solid #C7CCDA; background:linear-gradient(135deg,#fff,#EAEDF4); }
   .night-card .bl-head{ display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
@@ -4667,7 +4670,7 @@ function renderMonth(){
       ? `<div class="bl-tag">摆烂</div>`
       : `<div class="stars">${starTxt}</div>${readDateSet.has(ds)?'<i class="cal-read" title="当天有阅读记录">📖</i>':''}`;
     const nightBadge = isNightDay(ds) ? `<i class="cal-night" title="晚睡">🌙</i>` : '';
-    grid += `<div class="cal-cell ${isToday?'today':''}${bl?' bailan':''}" onclick="gotoDate(${y},${m},${d})"><div>${d}</div>${nightBadge}${inner}</div>`;
+    grid += `<div class="cal-cell ${isToday?'today':''}${bl?' bailan':''}${!isDayQual(ds)?' unqual':''}" onclick="gotoDate(${y},${m},${d})"><div>${d}</div>${nightBadge}${inner}</div>`;
   }
   grid += `</div><div class="legend-row">
     <span><i style="background:var(--sun)"></i>当天完成 2 星</span>
@@ -4675,6 +4678,7 @@ function renderMonth(){
     <span><i style="background:var(--green)"></i>错题&lt;5 +1</span>
     <span><i style="background:var(--sun-light)"></i>D+2 内 1 星</span>
     <span><i style="background:#f1f1f1;border:1px solid #ddd"></i>摆烂日（无星）</span>
+    <span><i style="background:#F6C9C9"></i>不合格日（红底）</span>
     <span>🌙 晚睡（每 4 个扣 1 星）</span>
     <span>📖 当天有阅读</span>
   </div>
@@ -6052,7 +6056,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.17.175";
+const APP_VERSION = "2026.12.17.176";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
