@@ -776,6 +776,7 @@
   .legend-row{display:flex; gap:12px; font-size:11px; color:var(--muted); margin-top:10px; flex-wrap:wrap;}
   .legend-row i{display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; vertical-align:-1px; background:var(--sun);}
   .month-note{ font-size:11.5px; font-weight:600; color:var(--muted); margin-top:6px; padding:8px 10px; background:var(--card); border-radius:10px; text-align:center; box-shadow:var(--shadow); line-height:1.5; }
+  .month-note .pwd-link{ color:var(--ink); text-decoration:underline; cursor:pointer; }
   /* v.112：本月合格标准（大字突出）+ 灰色细则 */
   .month-std{ margin-top:8px; padding:13px 14px 11px; background:var(--card); border-radius:12px; text-align:center; box-shadow:var(--shadow); }
   .month-std .ms-main{ font-size:17px; font-weight:800; color:var(--ink); letter-spacing:.2px; }
@@ -1930,12 +1931,29 @@ function nightDaysInRange(days){ return days.filter(ds=>isNightDay(ds)).length; 
 /* v.175：每日合格标记 —— 默认合格；只在设置过「不合格」的日子记为不合格。
    月度合格标准改为「不合格天数 ≤ 5 天 + 每张已用摆烂卡抵 1 天」。 */
 function isDayQual(ds){ const r=state.dayQual && state.dayQual[ds]; return !r || r.v!==false; }
-function toggleDayQual(ds){
+const DAYQUAL_PWD_KEY = "wb_hwdsk_dayqual_pwd_v1";   // 本机保存，默认 0000，不随云端同步
+function getDayQualPwd(){ try{ return localStorage.getItem(DAYQUAL_PWD_KEY) || "0000"; }catch(e){ return "0000"; } }
+function setDayQual(ds, v){
   if(!state.dayQual) state.dayQual={};
-  const now=isDayQual(ds);
-  state.dayQual[ds]={ v: !now, _u: Date.now() };
+  state.dayQual[ds]={ v: !!v, _u: Date.now() };
   save(); renderList(); syncDerived();
-  toast(now ? "已标记 "+ds+" 不合格" : "已恢复 "+ds+" 合格");
+  toast(v ? "已恢复 "+ds+" 合格" : "已标记 "+ds+" 不合格");
+}
+/* v.177：合格 / 不合格都要密码确认，默认 0000 */
+async function toggleDayQual(ds){
+  const pw=await askInput({ title:"每日合格设置", label:"请输入密码（默认 0000）", type:"password", placeholder:"4 位密码" });
+  if(pw==null) return;
+  if(String(pw)!==getDayQualPwd()){ toast("密码不正确，未做修改"); return; }
+  setDayQual(ds, !isDayQual(ds));
+}
+async function changeDayQualPwd(){
+  const old=await askInput({ title:"修改每日合格密码", label:"请输入当前密码", type:"password" });
+  if(old==null) return;
+  if(String(old)!==getDayQualPwd()){ toast("当前密码不正确"); return; }
+  const next=await askInput({ title:"修改每日合格密码", label:"请输入新密码（4 位以上）", type:"password" });
+  if(next==null || !String(next).trim()) return;
+  try{ localStorage.setItem(DAYQUAL_PWD_KEY, String(next).trim()); }catch(e){}
+  toast("每日合格密码已修改");
 }
 function dayUnqualInRange(days){ return days.filter(ds=>!isDayQual(ds)).length; }
 function toggleNightDay(ds){
@@ -4684,11 +4702,11 @@ function renderMonth(){
   </div>
   <div class="month-std">
     <div class="ms-main">本月合格标准：不合格天数 ≤<b>${stdDays}</b>天</div>
-    <div class="ms-sub">（基础 5 天${bailanUsed?` + 摆烂卡 ${bailanUsed} 天`:""}）</div>
+    <div class="ms-sub">本月不合格天数：<b>${unqualDays}</b>天${bailanUsed?`（已用摆烂卡 ${bailanUsed} 张，可抵 ${bailanUsed} 天）`:""}</div>
   </div>
-  <div class="month-note">口径：按日在清单里标记「合格 / 不合格」，默认合格；前序月未标记的日期均视为合格
+  <div class="month-note">口径：按日在清单里标记「合格 / 不合格」（需密码），默认合格；前序月未标记的日期均视为合格
     ${ bailanUsed ? ` · 本月已用摆烂卡 ${bailanUsed} 张，每张抵 1 天不合格天数` : "" }
-    · 当前不合格 <b>${unqualDays}</b> 天 / 允许 ${stdDays} 天</div>
+    · 允许 ${stdDays} 天 · <span class="pwd-link" onclick="changeDayQualPwd()">修改密码</span></div>
   <div class="month-qual ${qualCls}">${qualTxt}</div></div>`;
 
   // 额外奖励统计（本月）：打卡 + 目标 + 阅读 + 额外奖励(正) − 额外惩罚(负) = 本月星星
@@ -5168,6 +5186,8 @@ function askInput(opt){
     }
     const inputTag = type==="number"
       ? `<input class="dlg-input" id="dlgVal" type="number" min="0" inputmode="numeric" placeholder="${esc(opt.placeholder||"")}" value="${safe}">`
+      : type==="password"
+      ? `<input class="dlg-input" id="dlgVal" type="password" inputmode="numeric" placeholder="${esc(opt.placeholder||"")}" value="${safe}">`
       : `<input class="dlg-input" id="dlgVal" type="text" placeholder="${esc(opt.placeholder||"")}" value="${safe}">`;
     const html = `<div class="sheet-h">${esc(opt.title||"输入")}<span class="close" onclick="askCancel()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 6l12 12M18 6L6 18" stroke-linecap="round"/></svg></span></div>
       <div class="dlg-field">
@@ -6056,7 +6076,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.17.176";
+const APP_VERSION = "2026.12.17.177";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
