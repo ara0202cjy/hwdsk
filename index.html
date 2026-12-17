@@ -291,6 +291,8 @@
   .day-summary .ds-v4{color:#3F6FB0;}
   .day-summary .ds-v5{color:#C2953B;}
   .day-summary .ds-gold{font-size:11px; color:#C2953B; font-weight:600; margin-top:4px; text-align:center; letter-spacing:.2px;}
+  .day-summary .day-qual-chip{display:inline-block; margin-top:6px; padding:3px 10px; border-radius:10px; font-size:11px; font-weight:800; color:var(--green); background:var(--ink-soft); cursor:pointer; user-select:none;}
+  .day-summary .day-qual-chip.bad{color:#B16067; background:#FAECEC;}
   .day-summary .ds-note{font-size:11px; color:#9a7b3a; text-align:right;}
   .day-summary .ds-n{margin-left:auto; font-size:12.5px; color:#9a7b3a; text-align:right;}
   .top-stats{display:flex; background:var(--card); border-radius:var(--radius); box-shadow:var(--shadow); overflow:hidden; margin-bottom:10px;}
@@ -1398,6 +1400,7 @@ function load(){
   if(!state._delRd) state._delRd = {};        // 阅读记录删除墓碑：跨端同步删除
   if(!state._delSubj) state._delSubj = {};    // 科目删除墓碑（同步指纹已纳入）
   if(!state._delNight) state._delNight = {};  // 晚睡取消标记墓碑：否则两端「并集」会让取消失效
+  if(!state.dayQual || typeof state.dayQual!=="object" || Array.isArray(state.dayQual)) state.dayQual={};   // v.175：每日合格标记 {ds:{v,_u}}
   if(!Array.isArray(state.suppRec)) state.suppRec = [];   // v.126：教辅学习记录（可管理：状态 + 分段 segs）
   migrateSuppLog();                              // v.126：旧 suppLog 迁移到 suppRec
   if(!state._delSupp) state._delSupp = {};       // v.128：教辅记录删除墓碑
@@ -1921,6 +1924,17 @@ function bailanCardHtml(ds){
    与摆烂卡同口径：针对当前界面这一天（viewDate）；标记后在月度日历左上角显示 🌙；每 4 个晚睡扣 1 颗星。 */
 function isNightDay(ds){ return !!(state.nights && state.nights[ds]); }
 function nightDaysInRange(days){ return days.filter(ds=>isNightDay(ds)).length; }
+/* v.175：每日合格标记 —— 默认合格；只在设置过「不合格」的日子记为不合格。
+   月度合格标准改为「不合格天数 ≤ 5 天 + 每张已用摆烂卡抵 1 天」。 */
+function isDayQual(ds){ const r=state.dayQual && state.dayQual[ds]; return !r || r.v!==false; }
+function toggleDayQual(ds){
+  if(!state.dayQual) state.dayQual={};
+  const now=isDayQual(ds);
+  state.dayQual[ds]={ v: !now, _u: Date.now() };
+  save(); renderList(); syncDerived();
+  toast(now ? "已标记 "+ds+" 不合格" : "已恢复 "+ds+" 合格");
+}
+function dayUnqualInRange(days){ return days.filter(ds=>!isDayQual(ds)).length; }
 function toggleNightDay(ds){
   if(isNightDay(ds)){
     delete state.nights[ds];
@@ -2336,9 +2350,11 @@ function dayListStats(ts, dsStr){
   };
 }
 /* 顶部紧凑统计栏 + 四时长摘要栏（数字间带符号：预计 (>/</=) 当日学习时长 = 当日已做 + 当日补做） */
-function dayStatsHtml(st){
+function dayStatsHtml(st, ds){
   // v.117：数字间符号 —— 预计 vs 学习 按大小动态取 &gt; / &lt; / =；学习 = 已做 + 补做 固定
   const op = st.totalEst > st.learnEst ? "&gt;" : (st.totalEst < st.learnEst ? "&lt;" : "=");
+  const dq = !ds || isDayQual(ds);
+  const qualChip = `<span class="day-qual-chip ${dq?'':'bad'}" onclick="toggleDayQual('${ds||''}')">${dq?'本日合格 ✓':'本日不合格 ✗'} · 点击切换</span>`;
   return `<div class="top-stats">
     <div class="ts-cell"><div class="ts-v g">${st.doneReal}<small>项</small></div><div class="ts-k">当日完成</div></div>
     <div class="ts-cell"><div class="ts-v g">${st.doneMakeup}<small>项</small></div><div class="ts-k">补打卡</div></div>
@@ -2349,6 +2365,7 @@ function dayStatsHtml(st){
     <div class="ds-row ds-labels"><span>预计时长</span><i></i><span>当日学习时长</span><i></i><span>当日已做</span><i></i><span>当日补做</span></div>
     <div class="ds-row ds-vals"><b class="ds-v">${fmtEst(st.totalEst)}</b><span class="ds-op">${op}</span><b class="ds-v4">${fmtEst(st.learnEst)}</b><span class="ds-op">=</span><b class="ds-v3">${fmtEst(st.doneEst)}</b><span class="ds-op">+</span><b class="ds-v2">${fmtEst(st.madeUpEst)}</b></div>
     <div class="ds-gold">当日未完成时长 ${fmtEst(st.undoneEst)}　·　当日实际学习时长 ${fmtEst(st.actualEst)}</div>
+    ${qualChip}
   </div></div>`;
 }
 
@@ -2379,7 +2396,7 @@ function renderList(){
     // v.103：摆烂日横幅（在当日完成等项之前）
     html += `<div class="bailan-banner">${ ds===todayStr() ? "今日摆烂！" : "摆烂日" }</div>`;
   }
-  html += dayStatsHtml(dayListStats(ts, dsStr));
+  html += dayStatsHtml(dayListStats(ts, dsStr), dsStr);
   /* 按可变科目表（state.subjects）顺序渲染卡片；卡片头仅保留齿轮设置；归档卡置灰只读。
      注：科目改名 / 删除 / 新增 / 恢复统一在下方「添加作业」栏（需开启 subjEditOn），见 v.81/v.82。 */
   subjArr.forEach((sObj, subjIdxRender)=>{
@@ -2604,29 +2621,36 @@ function wpCurrentKey(){ return weekKeyOf(ymd(viewDate)); }
    过了作业日之后，补打卡 / 取消完成 / 删除条目都不再改变历史周数据。
    结算结果存 ws.dayDone[itemId][date]；今天及未来仍实时跟随当天完成情况。 */
 function wpSettleDays(key){
-  const ws=wpWeekState(key);
+  const ws=wpWeekState(key,true);   // v.175：必须落库，否则结算快照写到临时对象上会丢失
   if(!ws) return;
   /* v.174：已清算的历史周若没有按日数据（v.171 之前清算的），
      用仍保留在本机/云端的派发条目重建按日快照，避免回看时误用全周最终完成量。 */
   ws.dayDone=ws.dayDone||{};
   const today=ymd(new Date()); let added=false;
+  const seen={};
   (state.todos||[]).forEach(t=>{
     if(!t || !t.wpId || t.wpMakeupWeek) return;
     if(weekKeyOf(t.date||key)!==key) return;
     if(!t.date || t.date>=today) return;
+    const sig=t.wpId+"|"+t.date;
+    if(seen[sig]) return; seen[sig]=1;
     const m=ws.dayDone[t.wpId]=ws.dayDone[t.wpId]||{};
-    if(Object.prototype.hasOwnProperty.call(m,t.date)) return;
-    const onDay = t.done && !t.makeup && (t.completedOn||t.date)===t.date;
-    m[t.date]=(onDay?1:(t.halfDone&&!t.makeup?0.5:0))*(t.wpCost||1);
+    if(Object.prototype.hasOwnProperty.call(m,t.date)) return;   // 已结算不再重复累加
+    /* 同一天可能派发多次 → 累加该日所有条目；只认作业日当天完成 */
+    m[t.date]=(state.todos||[]).reduce((sum,x)=>{
+      if(!x || x.wpId!==t.wpId || x.date!==t.date || x.wpMakeupWeek) return sum;
+      const onDay=x.done && !x.makeup && (x.completedOn||x.date)===x.date;
+      return sum + (onDay?1:(x.halfDone&&!x.makeup?0.5:0))*(x.wpCost||1);
+    },0);
     added=true;
   });
   if(added) ws._u=Date.now();
 }
 function wpSettleAllDays(){ try{ Object.keys(state.weekPlanWeeks||{}).forEach(k=>wpSettleDays(k)); }catch(e){} }
 function wpDoneCount(key, itemId){
-  const ws=wpWeekState(key);
+  wpSettleDays(key);                                  // v.175：先结算并落库，再取同一份周状态
+  const ws=wpWeekState(key,true);
   if(ws.settled) return ws.done[itemId]||0;          // 已清算：读固化结果
-  wpSettleDays(key);
   let sum=Object.values((ws.dayDone&&ws.dayDone[itemId])||{}).reduce((a,b)=>a+b,0);
   const today=ymd(new Date());
   (state.todos||[]).forEach(t=>{
@@ -4615,22 +4639,17 @@ function renderMonth(){
     <div class="kpi-cell"><div class="v warn">${unfinMin}</div><div class="k">未完成<br>时长(分)</div></div>
   </div>`;
 
-  // 月度合格状态：未完成 预计时长（分钟）> 合格线 → 不合格；本月未结束（当月或未来月）→ 待结算
-  // v.138：合格标准 = 150 + 90×本月已用摆烂卡（每张卡 +90min 免做时间，放宽）+ 摆烂日已完成项时长
-  //   判定：未完成分钟 > 标准 才不合格
+  /* v.175：月度合格标准改为「不合格天数」口径 —— 不合格天数 ≤ 5 + 每张已用摆烂卡抵 1 天。
+     每日是否合格由 dayQual 标记（默认合格），前序月未标记即默认全部合格。 */
   const curMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
   const isPastMonth = new Date(y,m,1) < curMonthStart;
-  const bailanUsed = bailanDaysInRange(Array.from({length:days},(_,i)=>ymd(new Date(y,m,i+1))));
-  // 摆烂日完成的作业清单时长（仅统计已完成的项）
-  let bailanDoneMin = 0;
-  for(let d=1; d<=days; d++){
-    const ds = ymd(new Date(y,m,d));
-    if(isBailanDay(ds)){ todosOf(ds).forEach(t=>{ if(t.done) bailanDoneMin += (t.estMin||0); }); }
-  }
-  const stdMax = 150 + 90*bailanUsed + bailanDoneMin;   // 合格上限（含）：未完成 ≤ 该值即合格（每张摆烂卡 +90min 免做）
+  const monthDays = Array.from({length:days},(_,i)=>ymd(new Date(y,m,i+1)));
+  const bailanUsed = bailanDaysInRange(monthDays);
+  const unqualDays = dayUnqualInRange(monthDays);
+  const stdDays = 5 + bailanUsed;                 // 允许的不合格天数（每张已用摆烂卡 +1 天）
   let qualCls, qualTxt;
   if(!isPastMonth){ qualCls="qual-pending"; qualTxt="本月待结算"; }
-  else if(unfinMin > stdMax){ qualCls="qual-fail"; qualTxt="本月不合格"; }
+  else if(unqualDays > stdDays){ qualCls="qual-fail"; qualTxt="本月不合格"; }
   else { qualCls="qual-ok"; qualTxt="本月合格"; }
 
   let grid = `<div class="cal"><div class="cal-grid">`;
@@ -4660,18 +4679,12 @@ function renderMonth(){
     <span>📖 当天有阅读</span>
   </div>
   <div class="month-std">
-    <div class="ms-main">本月合格标准：${ stdMax>0 ? `≤<b>${stdMax}</b>` : `=<b>0</b>` }分钟</div>
-    <div class="ms-sub">（会结合摆烂卡与摆烂日完成情况变化）</div>
+    <div class="ms-main">本月合格标准：不合格天数 ≤<b>${stdDays}</b>天</div>
+    <div class="ms-sub">（基础 5 天${bailanUsed?` + 摆烂卡 ${bailanUsed} 天`:""}）</div>
   </div>
-  <div class="month-note">口径：只统计「未完成」的预计时长，不含未订正
-    ${ (bailanUsed>0 || bailanDoneMin>0)
-        ? ` · 摆烂：已用 ${bailanUsed} 张（+${90*bailanUsed} 分免做）${ bailanDoneMin>0 ? `，摆烂日完成 +${bailanDoneMin} 分` : "" }`
-        : "" }
-    ${ stdMax>0
-        ? ` · 合格标准 = ${ (bailanUsed>0 || bailanDoneMin>0)
-            ? `150${(bailanUsed>0?` + ${90*bailanUsed}`:"")}${(bailanDoneMin>0?` + ${bailanDoneMin}`:"")} = ${stdMax}`
-            : `${stdMax}` }，未完成超过 ${stdMax} 分钟即不合格`
-        : ` · 标准已归零，未完成须为 0 分钟` }</div>
+  <div class="month-note">口径：按日在清单里标记「合格 / 不合格」，默认合格；前序月未标记的日期均视为合格
+    ${ bailanUsed ? ` · 本月已用摆烂卡 ${bailanUsed} 张，每张抵 1 天不合格天数` : "" }
+    · 当前不合格 <b>${unqualDays}</b> 天 / 允许 ${stdDays} 天</div>
   <div class="month-qual ${qualCls}">${qualTxt}</div></div>`;
 
   // 额外奖励统计（本月）：打卡 + 目标 + 阅读 + 额外奖励(正) − 额外惩罚(负) = 本月星星
@@ -5628,6 +5641,13 @@ function mergeState(cloud, local){
   Object.keys(delNight).forEach(ds=>{ if(delNight[ds]) delete nights[ds]; });   // v.163：取消标记不被另一端复活
   if(nights) merged.nights = nights;
   merged._delNight = delNight;
+  /* v.175：每日合格标记按日期取 _u 较新者（默认缺失=合格）。 */
+  const dayQual=Object.assign({}, cloud.dayQual||{});
+  Object.keys(local.dayQual||{}).forEach(ds=>{
+    const l=local.dayQual[ds], c=dayQual[ds];
+    if(!c || (l&&l._u||0)>=(c&&c._u||0)) dayQual[ds]=l;
+  });
+  merged.dayQual=dayQual;
   /* v.99：合并后按「最新常用词定义」把历史作业的统计口径写回（标记本地修改 → 随本轮同步上传云端） */
   try{ applyStatsFromHW(merged); }catch(e){}
   return merged;
@@ -5671,7 +5691,7 @@ function dataSig(s){
   const tplSig = { on:!!tpl.on, items:((tpl.items)||[]).map(i=>[i.id,i.title,i.subject,i.estMin,i.times]), base:(tpl.baseTimes)||{} };
   const wk = (s&&s.weekPlanWeeks)||{};
   const wpSig = { tpl:tplSig, weeks:Object.keys(wk).sort().map(k=>[k,!!(wk[k]&&wk[k].settled),JSON.stringify(wk[k]&&wk[k].done||{}),JSON.stringify(wk[k]&&wk[k].skipped||{}),JSON.stringify(wk[k]&&wk[k].days||{}),JSON.stringify(wk[k]&&wk[k].adj||{}),JSON.stringify(wk[k]&&wk[k].result||{}),JSON.stringify(wk[k]&&wk[k].dayDone||{}),JSON.stringify(wk[k]&&wk[k].makeupCredit||{}),((wk[k]&&wk[k].items)||[]).map(i=>[i.id,i.title,i.subject,i.estMin,i.times])]) };
-  return JSON.stringify([ (s&&s.todos)||[], (s&&s.tasks)||[], (s&&s.masters)||[], (s&&s.rewards)||[], (s&&s._del)||{}, (s&&s._delM)||{}, (s&&s._delR)||{}, (s&&s.hw)||{}, (s&&s._delHW)||{}, (s&&s.reads)||[], (s&&s._delRd)||{}, subs, (s&&s.bailan)||null, (s&&s.nights)||{}, (s&&s._delNight)||{}, supp, (s&&s._delSupp)||{}, (s&&s._delSubj)||{}, wpSig ]);
+  return JSON.stringify([ (s&&s.todos)||[], (s&&s.tasks)||[], (s&&s.masters)||[], (s&&s.rewards)||[], (s&&s._del)||{}, (s&&s._delM)||{}, (s&&s._delR)||{}, (s&&s.hw)||{}, (s&&s._delHW)||{}, (s&&s.reads)||[], (s&&s._delRd)||{}, subs, (s&&s.bailan)||null, (s&&s.nights)||{}, (s&&s._delNight)||{}, (s&&s.dayQual)||{}, supp, (s&&s._delSupp)||{}, (s&&s._delSubj)||{}, wpSig ]);
 }
 /* 同步时保留本机正在编辑 / 刚修改（未过期）的条目，不被云端旧值覆盖 */
 function protectMerged(merged){
@@ -6032,7 +6052,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.14.174";
+const APP_VERSION = "2026.12.17.175";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
