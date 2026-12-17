@@ -1187,7 +1187,6 @@ function subjListOn(ds){
   });
 }
 /* 某科目在某日是否可见（用于归一化，避免历史条目被误塞进「其他」） */
-function subjVisibleOn(name, ds){ return subjListOn(ds).some(s=>s.name===name); }
 /* 有效科目名集合（归一化用：不在集合内的科目归入「其他」） */
 function subjNames(){ return subjList().map(s=>s.name); }
 /* 取科目配色（找不到回退默认色） */
@@ -1899,7 +1898,6 @@ function toggleBailanDay(ds){
     try{ save(); }catch(e){}                                       // 保存失败也不影响界面
   }
 }
-function toggleBailanToday(){ toggleBailanDay(todayStr()); }       // 便捷别名：摆烂/取消「今天」
 function bailanDaysInRange(days){ return days.filter(ds=>isBailanDay(ds)).length; }
 function bailanCardHtml(ds){
   /* v.107：摆烂卡针对「当前界面这一天」（viewDate）操作 —— 不论今天/历史日，按钮都直接摆烂或取消当天，不再是死按钮 */
@@ -1927,11 +1925,10 @@ function bailanCardHtml(ds){
 /* v.110：晚上设置（晚睡）—— 在「添加作业」与「摆烂卡」之间，标记当天为晚睡。
    与摆烂卡同口径：针对当前界面这一天（viewDate）；标记后在月度日历左上角显示 🌙；每 4 个晚睡扣 1 颗星。 */
 function isNightDay(ds){ return !!(state.nights && state.nights[ds]); }
-function nightDaysInRange(days){ return days.filter(ds=>isNightDay(ds)).length; }
 /* v.175：每日合格标记 —— 默认合格；只在设置过「不合格」的日子记为不合格。
    月度合格标准改为「不合格天数 ≤ 5 天 + 每张已用摆烂卡抵 1 天」。 */
 function isDayQual(ds){ const r=state.dayQual && state.dayQual[ds]; return !r || r.v!==false; }
-const DAYQUAL_PWD_KEY = "wb_hwdsk_dayqual_pwd_v1";   // 本机保存，默认 0000，不随云端同步
+const DAYQUAL_PWD_KEY = "wb_hwdsk_dayqual_pwd_v1";   // 本机保存，不随云端同步
 function getDayQualPwd(){ try{ return localStorage.getItem(DAYQUAL_PWD_KEY) || "0000"; }catch(e){ return "0000"; } }
 function setDayQual(ds, v){
   if(!state.dayQual) state.dayQual={};
@@ -1939,9 +1936,9 @@ function setDayQual(ds, v){
   save(); renderList(); syncDerived();
   toast(v ? "已恢复 "+ds+" 合格" : "已标记 "+ds+" 不合格");
 }
-/* v.177：合格 / 不合格都要密码确认，默认 0000 */
+/* v.177/v.178：合格 / 不合格都要密码确认 */
 async function toggleDayQual(ds){
-  const pw=await askInput({ title:"每日合格设置", label:"请输入密码（默认 0000）", type:"password", placeholder:"4 位密码" });
+  const pw=await askInput({ title:"每日合格设置", label:"请输入密码", type:"password", placeholder:"请输入密码" });
   if(pw==null) return;
   if(String(pw)!==getDayQualPwd()){ toast("密码不正确，未做修改"); return; }
   setDayQual(ds, !isDayQual(ds));
@@ -2630,14 +2627,20 @@ function weekKeyOf(ds){
   return ymd(d);
 }
 /* 兼容：取某周 key 的周一/周日 */
-function weekMonday(key){ return parseDS(key); }
 function weekSunday(key){ const d=parseDS(key); d.setDate(d.getDate()+6); return ymd(d); }
 /* 兼容旧调用：返回该周的模板视图（items 已按本周跳过过滤） */
-function getWeekPlan(key){ ensureWeekPlans(); return { items: wpActive(key) }; }
 function wpCurrentKey(){ return weekKeyOf(ymd(viewDate)); }
 /* 本周已派发/已完成的次数 */
 /* 本周完成度（分数）：未清算时**实时从每日清单计算**（全完成 1 / 半完成 0.5），
    这样在清单里删除、取消完成、半打卡都会自动与周计划保持一致，无需手动加减。 */
+/* v.178：统一的「作业日当天完成量」口径 —— 周结算 / 周完成度 / 周统计共用，
+   避免三处各写一遍同样的补打卡判断。补打卡、补做项都不计入。 */
+function wpDayDoneFrac(t){
+  if(!t || t.makeup || t.wpMakeupWeek) return 0;
+  const full = t.done && (t.completedOn||t.date)===t.date;
+  const half = !t.done && t.halfDone;
+  return (full?1:(half?0.5:0))*(t.wpCost||1);
+}
 /* v.171：周计划的完成度按「作业日当天」结算并冻结。
    过了作业日之后，补打卡 / 取消完成 / 删除条目都不再改变历史周数据。
    结算结果存 ws.dayDone[itemId][date]；今天及未来仍实时跟随当天完成情况。 */
@@ -2660,8 +2663,7 @@ function wpSettleDays(key){
     /* 同一天可能派发多次 → 累加该日所有条目；只认作业日当天完成 */
     m[t.date]=(state.todos||[]).reduce((sum,x)=>{
       if(!x || x.wpId!==t.wpId || x.date!==t.date || x.wpMakeupWeek) return sum;
-      const onDay=x.done && !x.makeup && (x.completedOn||x.date)===x.date;
-      return sum + (onDay?1:(x.halfDone&&!x.makeup?0.5:0))*(x.wpCost||1);
+      return sum + wpDayDoneFrac(x);
     },0);
     added=true;
   });
@@ -2678,8 +2680,7 @@ function wpDoneCount(key, itemId){
     if(!t || t.wpId!==itemId || t.wpMakeupWeek) return;
     if(weekKeyOf(t.date||key)!==key) return;
     if(!t.date || t.date<today) return;
-    const onDay = t.done && !t.makeup && (t.completedOn||t.date)===t.date;
-    sum += (onDay?1:(t.halfDone&&!t.makeup?0.5:0))*(t.wpCost||1);
+    sum += wpDayDoneFrac(t);
   });
   return sum;
 }
@@ -2727,15 +2728,6 @@ async function wpAddFromHW(key){
   bumpWP(); save(); renderList(); syncDerived(); toast("已加入周计划："+w.t+"（本周起沿用）");
 }
 /* 直接输文字添加（无常用词时） */
-async function wpAddCustom(key){
-  key=key||wpShownKey();
-  if(key < WP_PLAN_START){ toast("周计划从 11 月 23 日开始，更早的周不再支持设置"); return; }
-  const v=await askInput({ title:"添加到周计划", label:"作业内容", placeholder:"如：练字" });
-  if(v==null||!v.trim()) return;
-  const e=await askInput({ title:"预估时长", label:"分钟", type:"number", value:"0" });
-  wpEditItems(key).push({ id:uid(), subject:addSubj, title:v.trim(), hwId:null, estMin:Math.max(0,parseInt(e||"0",10)||0), times:1 });
-  bumpWP(); save(); renderList(); syncDerived();
-}
 /* 从周计划删除：改动写入「当前查看的周」快照 → 该周及之后的周不再出现；更早的周保持原样 */
 async function wpRemoveItem(key, itemId){
   key=key||wpShownKey();
@@ -2776,17 +2768,6 @@ function wpAdjust(key, itemId, delta){
        : (next<0 ? "本周临时跳过 1 次（累计跳过 "+(-next)+" 次）"
        : (next>0 ? "本周临时增加 1 次（累计增加 "+next+" 次）" : "本周临时调整已复位")));
 }
-/* 本周跳过（旧版布尔接口，保留兼容；UI 已改用 wpAdjust） */
-function wpToggleWaive(key, itemId){
-  key=key||wpCurrentKey();
-  const ws=wpWeekState(key, true);
-  const on=!ws.skipped[itemId];
-  if(on){ ws.skipped[itemId]=true; state.todos=(state.todos||[]).filter(t=>!(t.wpId===itemId && weekKeyOf(t.date||key)===key)); }
-  else delete ws.skipped[itemId];
-  ws._u=Date.now();
-  bumpWP(); save(); renderList(); syncDerived();
-  toast(on ? "本周跳过该项（下周恢复）" : "已恢复本周该项");
-}
 /* 设置开关 */
 function wpToggleSettings(){ const tpl=wpTpl(); tpl.on=!tpl.on; bumpWP(); save(); renderList(); }
 /* 四项时长：总时间 / 当日做题时长 / 剩余时长 / 剩余每日时长 */
@@ -2815,9 +2796,7 @@ function wpStats(key){
     ? active.reduce((a,it)=>a+(ws.done[it.id]||0)*(it.estMin||0),0)
     : (state.todos||[]).filter(t=>t.wpId && weekKeyOf(t.date||key)===key && (t.date||"")<=refDay)
         .reduce((a,t)=>{                                   // v.171：补打卡不算当日完成，周完成时长按当日结算
-          const onDay=t.done && !t.makeup && (t.completedOn||t.date)===t.date;
-          const f=onDay?1:(t.halfDone&&!t.makeup?0.5:0);
-          return a+(t.wpEst||t.estMin||0)*f*(t.wpCost||1);
+          return a+(t.wpEst||t.estMin||0)*wpDayDoneFrac(t);
         },0));
   const remaining=Math.max(0,total-completedToDay);
   /* v.160：剩余天数（剩余平均的分母）
@@ -2834,9 +2813,8 @@ function wpStats(key){
   } else leftDays=daysToSun+1;
   leftDays=Math.max(0,leftDays);
   const remainDaily = leftDays>0 ? Math.round(remaining/leftDays) : 0;
-  const dayRemaining=remaining, dayRemainDaily=remainDaily;   // 兼容 v.158 的两个字段
   const allN=active.length, doneN=active.filter(it=>wpDoneCount(key,it.id)>=timesOf(it)).length;
-  return { total, todayMin, completedToDay, remaining, remainDaily, dayRemaining, dayRemainDaily, doneN, allN, leftDays, refDay, settled:false };
+  return { total, todayMin, completedToDay, remaining, remainDaily, doneN, allN, leftDays, refDay, settled:false };
 }
 /* 周计划完成判定（供星规）：模板非空 且 本周所有有效项都达到可派发次数 */
 function wpWeekComplete(key){
@@ -2959,8 +2937,6 @@ function wpMakeup(key, itemId){
 /* UI状态：v.157 周计划跟随清单翻到的日期 —— 翻到哪一天，就显示那一周的计划 */
 let wpViewKey = null;
 function wpShownKey(){ return wpViewKey || weekKeyOf(ymd(viewDate)); }
-function wpShiftWeek(delta){ wpViewKey=null; renderList(); }
-function wpResetWeek(){ wpViewKey=null; renderList(); }
 /* 该周是否还有可派发日期（今天及以后） */
 function wpHasDispatchable(key){
   const today=ymd(new Date()); const sun=weekSunday(key);
@@ -6076,7 +6052,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.17.177";
+const APP_VERSION = "2026.12.17.178";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
