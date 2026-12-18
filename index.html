@@ -437,11 +437,15 @@
   .wp-item .wp-nm{flex:1; min-width:0; color:var(--ink); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
   .wp-item .wp-est{font-size:11.5px; color:var(--muted); font-weight:700; flex:0 0 auto;}
   .wp-item .wp-day{font-size:11px; color:#3E5A78; font-weight:700; flex:0 0 auto;}
-  .wp-item.done{opacity:.6; background:#F5F3EF; border-color:#E4E0D8;}
-  .wp-item.done .wp-nm{text-decoration:line-through; color:var(--muted);}
-  .wp-item.done .wp-day{color:#9a948a;}
-  .wp-item.waived{opacity:.6; background:#F4F1EC;}
-  .wp-item.waived .wp-day{color:#9a8f7e;}
+  /* v.180：已完成=稍深浅灰（在跳过之上）；跳过=最浅灰（置底），两者需可区分 */
+  .wp-item.done{background:#E8E5DF; border-color:#D6D1C7;}
+  .wp-item.done .wp-nm{text-decoration:line-through; color:#807C75;}
+  .wp-item.done .wp-est{color:#8C8880;}
+  .wp-item.done .wp-day{color:#8C8880;}
+  .wp-item.waived{background:#F8F8F8; border-color:#EFEFEF;}
+  .wp-item.waived .wp-nm{color:#BDBDBD;}
+  .wp-item.waived .wp-est{color:#C6C6C6;}
+  .wp-item.waived .wp-day{color:#C6C6C6;}
   .wp-mini{border:1px solid #C9D6E4; background:#F7FAFD; color:#3E5A78; border-radius:7px; font-size:11px; font-weight:800; padding:2px 7px; cursor:pointer; flex:0 0 auto;}
   .wp-mini.dis{opacity:.35; pointer-events:none;}
   .wp-mini.danger{color:#b05a5a; border-color:#e4c9c9; background:#fdf7f7;}
@@ -2995,25 +2999,26 @@ function weekPlanCardHtml(ds){
   const ordered = planItems.map((it,i)=>{
     const full=(wpDoneCount(key,it.id) >= wpTimesOf(key,it));
     const read=isReadAloud(it.title);
-    const lvl = full ? (read?3:2) : (read?1:0);   // 0 未完成普通 / 1 未完成朗读 / 2 已完成普通 / 3 已完成朗读（已做完统一沉到朗读之后）
-    return { it, i, full, read, lvl };
+    const skipped=!!ws.skipped[it.id] || wpTimesOf(key,it)<=0;
+    // v.180：跳过的内容置底（最浅灰）；已完成在其上（稍深浅灰）
+    const lvl = skipped ? 4 : (full ? (read?3:2) : (read?1:0));
+    return { it, i, full, read, skipped, lvl };
   }).sort((a,b)=>
     (a.lvl-b.lvl) ||
     (wpSubjRank(a.it.subject)-wpSubjRank(b.it.subject)) ||
     ((b.it.estMin||0)-(a.it.estMin||0)) ||
     (a.i-b.i)
   );
-  ordered.forEach(({it,full,read})=>{
+  ordered.forEach(({it,full,read,skipped})=>{
     const times=wpTimesOf(key,it);
     const doneN=wpDoneCount(key,it.id);        // 完成度（含半完成 0.5）
     const dispN=wpDispatchCount(key,it.id);    // 未完成派发占用次数（半打卡已计 0.5）
-    const skipped=!!ws.skipped[it.id] || times<=0;
     const c=subjColor(it.subject);
     const dayTxt = times<=0 ? "本周全跳过" : (skipped ? "本周跳过" : (full ? "✓ 已完成" : (dispN?("已派发 "+dispN+"/"+times):"未派发")));
-    const long=((it.estMin||0)>=20) && !full && !read;   // 朗读类统一黄底，不再叠长任务蓝底
-    const xlong=((it.estMin||0)>=30) && !full && !read;   // v.164：≥30 分钟即强化高亮（原 ≥60）
-    const nmColor = full ? 'var(--muted)' : (read ? '#8A6D1F' : (xlong ? '#1F4B73' : c));
-    const edge = full ? '#C9C3B6' : (read ? '#E0C060' : (xlong ? '#3E6F9E' : c));
+    const long=((it.estMin||0)>=20) && !full && !read && !skipped;   // 朗读类统一黄底，不再叠长任务蓝底
+    const xlong=((it.estMin||0)>=30) && !full && !read && !skipped;   // v.164：≥30 分钟即强化高亮（原 ≥60）
+    const nmColor = skipped ? '#BCBCBC' : (full ? '#8B877F' : (read ? '#8A6D1F' : (xlong ? '#1F4B73' : c)));
+    const edge = skipped ? '#D9D9D9' : (full ? '#C2BDB3' : (read ? '#E0C060' : (xlong ? '#3E6F9E' : c)));
     rows+=`<div class="wp-item${full?' done':''}${skipped?' waived':''}${read?' wp-read':''}${long?' wp-long':''}${xlong?' wp-xlong':''}" style="border-left:${xlong?4:3}px solid ${edge}">
       <span class="wp-dot" style="background:${edge}"></span>
       <span class="wp-nm" style="color:${nmColor}">${esc(it.title)}</span>
@@ -6070,7 +6075,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.18.179";
+const APP_VERSION = "2026.12.18.180";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
