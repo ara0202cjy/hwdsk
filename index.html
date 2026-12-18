@@ -292,6 +292,7 @@
   .day-summary .ds-v5{color:#C2953B;}
   .day-summary .ds-gold{font-size:11px; color:#C2953B; font-weight:600; margin-top:4px; text-align:center; letter-spacing:.2px;}
   .day-summary .day-qual-chip{display:inline-block; margin-top:6px; padding:3px 10px; border-radius:10px; font-size:11px; font-weight:800; color:var(--green); background:var(--ink-soft); cursor:pointer; user-select:none;}
+  .day-summary .day-qual-chip.normal{color:#C2953B; background:#FBF1DE;}
   .day-summary .day-qual-chip.bad{color:#B16067; background:#FAECEC;}
   .day-summary .ds-note{font-size:11px; color:#9a7b3a; text-align:right;}
   .day-summary .ds-n{margin-left:auto; font-size:12.5px; color:#9a7b3a; text-align:right;}
@@ -473,7 +474,9 @@
   .cal-cell.bailan .bl-tag{ font-size:9px; color:#9a9a9a; font-weight:800; margin-top:1px; }
   /* v.176：不合格日 —— 日历格子红底 */
   .cal-cell.unqual{ background:#F6C9C9; color:#8E2E2E; font-weight:800; }
+  .cal-cell.normalqual{ background:#FBE0E0; color:#8E2E2E; font-weight:800; }
   .cal-cell.unqual.bailan{ background:#F6C9C9; color:#8E2E2E; }
+  .cal-cell.normalqual.bailan{ background:#FBE0E0; color:#8E2E2E; }
   /* v.110：晚上设置（晚睡）卡片 + 月历 🌙 角标 */
   .night-card{ border:1.5px solid #C7CCDA; background:linear-gradient(135deg,#fff,#EAEDF4); }
   .night-card .bl-head{ display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
@@ -1925,24 +1928,35 @@ function bailanCardHtml(ds){
 /* v.110：晚上设置（晚睡）—— 在「添加作业」与「摆烂卡」之间，标记当天为晚睡。
    与摆烂卡同口径：针对当前界面这一天（viewDate）；标记后在月度日历左上角显示 🌙；每 4 个晚睡扣 1 颗星。 */
 function isNightDay(ds){ return !!(state.nights && state.nights[ds]); }
-/* v.175：每日合格标记 —— 默认合格；只在设置过「不合格」的日子记为不合格。
-   月度合格标准改为「不合格天数 ≤ 5 天 + 每张已用摆烂卡抵 1 天」。 */
-function isDayQual(ds){ const r=state.dayQual && state.dayQual[ds]; return !r || r.v!==false; }
+/* v.179：每日合格情况三档 —— 合格 / 一般 / 不合格；一般按 0.5 天不合格计。
+   月度合格标准：折算不合格天数 ≤ 3 天 + 每张已用摆烂卡抵 1 天。 */
+function dayQualValue(ds){
+  const r=state.dayQual && state.dayQual[ds], v=r && r.v;
+  if(v==="ok"||v==="normal"||v==="bad") return v;
+  return v===false ? "bad" : "ok";          // 兼容 v.175 的布尔旧数据
+}
+function isDayQual(ds){ return dayQualValue(ds)==="ok"; }
+function dayUnqualWeight(ds){ const v=dayQualValue(ds); return v==="bad"?1:(v==="normal"?0.5:0); }
 const DAYQUAL_PWD_KEY = "wb_hwdsk_dayqual_pwd_v1";   // 本机保存，不随云端同步
 function getDayQualPwd(){ try{ return localStorage.getItem(DAYQUAL_PWD_KEY) || "0000"; }catch(e){ return "0000"; } }
 function setDayQual(ds, v){
   if(!state.dayQual) state.dayQual={};
-  state.dayQual[ds]={ v: !!v, _u: Date.now() };
+  const val = v===true ? "ok" : (v===false ? "bad" : v);
+  state.dayQual[ds]={ v: val, _u: Date.now() };
   save(); renderList(); syncDerived();
-  toast(v ? "已恢复 "+ds+" 合格" : "已标记 "+ds+" 不合格");
+  toast("已设置 "+ds+" 为"+({ok:"合格",normal:"一般",bad:"不合格"}[val]||"合格"));
 }
-/* v.177/v.178：合格 / 不合格都要密码确认 */
+/* v.177/v.179：改合格情况先验密码，再选三档 */
 async function toggleDayQual(ds){
   const pw=await askInput({ title:"每日合格设置", label:"请输入密码", type:"password", placeholder:"请输入密码" });
   if(pw==null) return;
   if(String(pw)!==getDayQualPwd()){ toast("密码不正确，未做修改"); return; }
-  setDayQual(ds, !isDayQual(ds));
+  const cur=dayQualValue(ds);
+  const btn=(v,label)=>`<button class="dlg-btn ${cur===v?'primary':''}" style="display:block;width:100%;margin:8px 0" onclick="pickDayQual('${ds}','${v}')">${label}</button>`;
+  openSheet(`<div class="sheet-h">设置 ${ds} 合格情况<span class="close" onclick="closeSheet()">✕</span></div>
+    <div class="dlg-field">${btn("ok","合格")}${btn("normal","一般（按 0.5 天不合格计）")}${btn("bad","不合格")}</div>`);
 }
+function pickDayQual(ds, v){ closeSheet(); setDayQual(ds, v); }
 async function changeDayQualPwd(){
   const old=await askInput({ title:"修改每日合格密码", label:"请输入当前密码", type:"password" });
   if(old==null) return;
@@ -1952,7 +1966,7 @@ async function changeDayQualPwd(){
   try{ localStorage.setItem(DAYQUAL_PWD_KEY, String(next).trim()); }catch(e){}
   toast("每日合格密码已修改");
 }
-function dayUnqualInRange(days){ return days.filter(ds=>!isDayQual(ds)).length; }
+function dayUnqualInRange(days){ return days.reduce((a,ds)=>a+dayUnqualWeight(ds),0); }
 function toggleNightDay(ds){
   if(isNightDay(ds)){
     delete state.nights[ds];
@@ -2371,8 +2385,9 @@ function dayListStats(ts, dsStr){
 function dayStatsHtml(st, ds){
   // v.117：数字间符号 —— 预计 vs 学习 按大小动态取 &gt; / &lt; / =；学习 = 已做 + 补做 固定
   const op = st.totalEst > st.learnEst ? "&gt;" : (st.totalEst < st.learnEst ? "&lt;" : "=");
-  const dq = !ds || isDayQual(ds);
-  const qualChip = `<span class="day-qual-chip ${dq?'':'bad'}" onclick="toggleDayQual('${ds||''}')">${dq?'本日合格 ✓':'本日不合格 ✗'} · 点击切换</span>`;
+  const dqv = ds ? dayQualValue(ds) : "ok";
+  const dqLabel = dqv==="bad" ? "本日不合格 ✗" : (dqv==="normal" ? "本日一般 ◐" : "本日合格 ✓");
+  const qualChip = `<span class="day-qual-chip ${dqv}" onclick="toggleDayQual('${ds||''}')">${dqLabel} · 点击设置</span>`;
   return `<div class="top-stats">
     <div class="ts-cell"><div class="ts-v g">${st.doneReal}<small>项</small></div><div class="ts-k">当日完成</div></div>
     <div class="ts-cell"><div class="ts-v g">${st.doneMakeup}<small>项</small></div><div class="ts-k">补打卡</div></div>
@@ -4643,7 +4658,8 @@ function renderMonth(){
   const monthDays = Array.from({length:days},(_,i)=>ymd(new Date(y,m,i+1)));
   const bailanUsed = bailanDaysInRange(monthDays);
   const unqualDays = dayUnqualInRange(monthDays);
-  const stdDays = 5 + bailanUsed;                 // 允许的不合格天数（每张已用摆烂卡 +1 天）
+  const unqualTxt = Number.isInteger(unqualDays) ? String(unqualDays) : unqualDays.toFixed(1);
+  const stdDays = 3 + bailanUsed;                 // v.179：允许 ≤3 天（一般按 0.5 天，每张摆烂卡 +1 天）
   let qualCls, qualTxt;
   if(!isPastMonth){ qualCls="qual-pending"; qualTxt="本月待结算"; }
   else if(unqualDays > stdDays){ qualCls="qual-fail"; qualTxt="本月不合格"; }
@@ -4664,7 +4680,8 @@ function renderMonth(){
       ? `<div class="bl-tag">摆烂</div>`
       : `<div class="stars">${starTxt}</div>${readDateSet.has(ds)?'<i class="cal-read" title="当天有阅读记录">📖</i>':''}`;
     const nightBadge = isNightDay(ds) ? `<i class="cal-night" title="晚睡">🌙</i>` : '';
-    grid += `<div class="cal-cell ${isToday?'today':''}${bl?' bailan':''}${!isDayQual(ds)?' unqual':''}" onclick="gotoDate(${y},${m},${d})"><div>${d}</div>${nightBadge}${inner}</div>`;
+    const dqv=dayQualValue(ds);
+    grid += `<div class="cal-cell ${isToday?'today':''}${bl?' bailan':''}${dqv==='bad'?' unqual':(dqv==='normal'?' normalqual':'')}" onclick="gotoDate(${y},${m},${d})"><div>${d}</div>${nightBadge}${inner}</div>`;
   }
   grid += `</div><div class="legend-row">
     <span><i style="background:var(--sun)"></i>当天完成 2 星</span>
@@ -4672,15 +4689,16 @@ function renderMonth(){
     <span><i style="background:var(--green)"></i>错题&lt;5 +1</span>
     <span><i style="background:var(--sun-light)"></i>D+2 内 1 星</span>
     <span><i style="background:#f1f1f1;border:1px solid #ddd"></i>摆烂日（无星）</span>
+    <span><i style="background:#FBE0E0"></i>一般（浅红，按 0.5 天计）</span>
     <span><i style="background:#F6C9C9"></i>不合格日（红底）</span>
     <span>🌙 晚睡（每 4 个扣 1 星）</span>
     <span>📖 当天有阅读</span>
   </div>
   <div class="month-std">
     <div class="ms-main">本月合格标准：不合格天数 ≤<b>${stdDays}</b>天</div>
-    <div class="ms-sub">本月不合格天数：<b>${unqualDays}</b>天${bailanUsed?`（已用摆烂卡 ${bailanUsed} 张，可抵 ${bailanUsed} 天）`:""}</div>
+    <div class="ms-sub">本月不合格天数：<b>${unqualTxt}</b>天${bailanUsed?`（已用摆烂卡 ${bailanUsed} 张，可抵 ${bailanUsed} 天）`:""}</div>
   </div>
-  <div class="month-note">口径：按日在清单里标记「合格 / 不合格」（需密码），默认合格；前序月未标记的日期均视为合格
+  <div class="month-note">口径：按日在清单里标记「合格 / 一般 / 不合格」（需密码），一般按 0.5 天计；默认合格，前序月未标记的日期均视为合格
     ${ bailanUsed ? ` · 本月已用摆烂卡 ${bailanUsed} 张，每张抵 1 天不合格天数` : "" }
     · 允许 ${stdDays} 天 · <span class="pwd-link" onclick="changeDayQualPwd()">修改密码</span></div>
   <div class="month-qual ${qualCls}">${qualTxt}</div></div>`;
@@ -6052,7 +6070,7 @@ let toastT=null;
    线上版本由发布脚本 scripts/scrub.py 在发布时按下面这行替换为递增的发布号
    （如 2026.09.10.84），并写入 version.json 供「发现新版本」提示比对。
    因此：源码里看到的 .42 属正常，不要手改；改版本只需改 scrub.py 的映射表。 */
-const APP_VERSION = "2026.12.17.178";
+const APP_VERSION = "2026.12.18.179";
 let remoteVer = null;
 async function checkUpdate(silent){
   try{
